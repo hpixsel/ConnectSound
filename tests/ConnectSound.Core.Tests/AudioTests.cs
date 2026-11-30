@@ -9,7 +9,7 @@ public class JitterBufferTests
     [Fact]
     public void Waits_for_target_depth_before_playing()
     {
-        var buffer = new JitterBuffer(targetFrames: 3, maxFrames: 10);
+        var buffer = new JitterBuffer(minFrames: 3);
         var output = new float[AudioFormat.FrameSamples];
 
         buffer.Enqueue(Frame(1));
@@ -24,7 +24,7 @@ public class JitterBufferTests
     [Fact]
     public void Rebuffers_after_running_dry()
     {
-        var buffer = new JitterBuffer(targetFrames: 2, maxFrames: 10);
+        var buffer = new JitterBuffer(minFrames: 2);
         var output = new float[AudioFormat.FrameSamples];
         buffer.Enqueue(Frame(1));
         buffer.Enqueue(Frame(2));
@@ -39,15 +39,67 @@ public class JitterBufferTests
     }
 
     [Fact]
+    public void Grows_after_a_wifi_stall_so_the_next_one_plays_through()
+    {
+        var buffer = new JitterBuffer(minFrames: 4);
+        var output = new float[AudioFormat.FrameSamples];
+        var next = 0f;
+
+        // Steady stream, then a 250 ms stall (12 frames), then the stalled frames arrive at once.
+        void Steady(int frames) { for (var i = 0; i < frames; i++) { buffer.Enqueue(Frame(++next)); buffer.TryDequeue(output); } }
+        void Stall(int frames)
+        {
+            for (var i = 0; i < frames; i++) buffer.TryDequeue(output);
+            for (var i = 0; i < frames; i++) buffer.Enqueue(Frame(++next));
+        }
+
+        for (var i = 0; i < 4; i++) buffer.Enqueue(Frame(++next));
+        Steady(50);
+        Stall(12);
+        Assert.Equal(1, buffer.Underruns);
+        Assert.InRange(buffer.TargetFrames, 12, 20);
+
+        Steady(200); // refill to the new target
+        var underruns = buffer.Underruns;
+        Stall(12);
+        Steady(50);
+        Assert.Equal(underruns, buffer.Underruns);
+        Assert.Equal(0, buffer.Dropped);
+    }
+
+    [Fact]
+    public void Shrinks_back_while_the_network_is_steady()
+    {
+        var buffer = new JitterBuffer(minFrames: 2);
+        var output = new float[AudioFormat.FrameSamples];
+        buffer.Enqueue(Frame(1));
+        buffer.Enqueue(Frame(1));
+        buffer.TryDequeue(output);
+        buffer.TryDequeue(output);
+        for (var i = 0; i < 9; i++) buffer.TryDequeue(output); // dry for ~10 frames
+        buffer.Enqueue(Frame(1));
+        var grown = buffer.TargetFrames;
+
+        for (var i = 0; i < grown; i++) buffer.Enqueue(Frame(1));
+        for (var i = 0; i < JitterBuffer.StableFramesBeforeShrink * 2; i++)
+        {
+            buffer.Enqueue(Frame(1));
+            buffer.TryDequeue(output);
+        }
+
+        Assert.Equal(grown - 2, buffer.TargetFrames);
+    }
+
+    [Fact]
     public void Drops_oldest_frames_when_sender_runs_ahead()
     {
-        var buffer = new JitterBuffer(targetFrames: 2, maxFrames: 4);
-        for (var i = 1; i <= 5; i++) buffer.Enqueue(Frame(i));
+        var buffer = new JitterBuffer(minFrames: 2);
+        for (var i = 1; i <= buffer.OverflowFrames + 1; i++) buffer.Enqueue(Frame(i));
 
         Assert.Equal(2, buffer.Count);
         var output = new float[AudioFormat.FrameSamples];
         Assert.True(buffer.TryDequeue(output));
-        Assert.Equal(4, output[0]);
+        Assert.Equal(buffer.OverflowFrames, output[0]);
     }
 }
 

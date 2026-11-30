@@ -25,6 +25,7 @@ internal sealed class AndroidPlatform : IPlatform
     private TaskCompletionSource<Intent?>? _projection;
     private WifiManager.MulticastLock? _multicast;
     private WifiManager.WifiLock? _wifi;
+    private WifiManager.WifiLock? _wifiAwake;
 
     private AndroidPlatform() { }
 
@@ -40,10 +41,15 @@ internal sealed class AndroidPlatform : IPlatform
         _multicast = wifi.CreateMulticastLock("connectsound-discovery")!;
         _multicast.SetReferenceCounted(false);
         _multicast.Acquire();
-#pragma warning disable CA1422 // WifiMode.FullLowLatency replaces FullHighPerf on API 29+, which is our minimum
+        // Low-latency mode only applies while the app is on screen. The high-performance lock keeps
+        // Wi-Fi power saving off with the screen off too (up to Android 13); without it the radio naps
+        // and audio arrives in 250 ms bursts.
         _wifi = wifi.CreateWifiLock(global::Android.Net.WifiMode.FullLowLatency, "connectsound-stream");
-#pragma warning restore CA1422
         _wifi!.SetReferenceCounted(false);
+#pragma warning disable CA1422, CS0618 // FullHighPerf is deprecated but still the only background option before Android 14
+        _wifiAwake = wifi.CreateWifiLock(global::Android.Net.WifiMode.FullHighPerf, "connectsound-awake");
+#pragma warning restore CA1422, CS0618
+        _wifiAwake!.SetReferenceCounted(false);
     }
 
     public DeviceKind Kind => DeviceKind.Phone;
@@ -94,6 +100,7 @@ internal sealed class AndroidPlatform : IPlatform
         if (projection is null) return null;
 
         _wifi?.Acquire();
+        _wifiAwake?.Acquire();
         return new PlaybackCapture(projection);
     }
 
@@ -102,11 +109,13 @@ internal sealed class AndroidPlatform : IPlatform
         if (description is null)
         {
             _wifi?.Release();
+            _wifiAwake?.Release();
             AudioService.Stop(Context);
             return;
         }
 
         _wifi?.Acquire();
+        _wifiAwake?.Acquire();
         _ = AudioService.StartAsync(Context, capturing: AudioService.IsCapturing, description);
     }
 

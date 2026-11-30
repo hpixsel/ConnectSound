@@ -215,6 +215,8 @@ public sealed class HostSession : IAsyncDisposable
             if (gap > 1)
             {
                 source.PacketsLost += gap - 1;
+                // Short gaps are filled with concealment; after a longer one we just carry on, and the
+                // jitter buffer runs dry and grows if the frames already queued don't cover it.
                 if (gap - 1 <= MaxConcealedFrames)
                 {
                     for (var i = 1; i < gap; i++)
@@ -222,10 +224,6 @@ public sealed class HostSession : IAsyncDisposable
                         source.Decoder.Conceal(frame);
                         source.Channel.Buffer.Enqueue(frame);
                     }
-                }
-                else
-                {
-                    source.Channel.Buffer.Clear(); // a long dropout: start fresh instead of playing stale audio
                 }
             }
         }
